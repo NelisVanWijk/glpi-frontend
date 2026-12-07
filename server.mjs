@@ -56,9 +56,14 @@ async function glpi(s,route,method='GET',body=null,params={}){
   const r=await fetch(u,{method,headers:{Authorization:'Bearer '+await access(s),Accept:'application/json',...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(20000)});
   const text=await r.text();let data;try{data=text?JSON.parse(text):null}catch{throw error(502,'GLPI leverde geen JSON. Controleer de API URL.')}
   if(!r.ok)throw error(r.status>=400&&r.status<500?r.status:502,typeof data?.title==='string'?data.title:'GLPI: HTTP '+r.status);
-  return {data,total:Number(r.headers.get('content-range')?.split('/').at(-1))|| (Array.isArray(data)?data.length:null)};
+  const rangeTotal=r.headers.get('content-range')?.split('/').at(-1);
+  return {data,total:rangeTotal && /^\d+$/.test(rangeTotal)?Number(rangeTotal):(Array.isArray(data)?data.length:null)};
 }
 const assetTypes=Object.keys(assets);
+function verifyTicketStatus(result, expected){
+  if(!Array.isArray(result.data)||result.data.some(t=>Number(typeof t.status==='object'?t.status?.id:t.status)!==expected))
+    throw error(502,'GLPI heeft het ticketstatusfilter niet correct toegepast.');
+}
 const staff=u=>u?.active_profile?.interface==='central';
 async function sessionInfo(s){return (await glpi(s,'/session')).data;}
 const str=(v,max=255)=>String(v??'').trim().slice(0,max);
@@ -84,15 +89,19 @@ async function dispatch(req,res,u,s){
    if(editable && ((method==='POST'&&!id)||(method==='PATCH'&&id)))return json(res,method==='POST'?201:200,await glpi(s,base+(id?'/'+id:''),method,recordBody(await readJson(req),group)));
  }
  if(p==='/api/dashboard'&&method==='GET'){
-   const requests=[['tickets','/Assistance/Ticket',{}],...Array.from({length:6},(_,i)=>['s'+(i+1),'/Assistance/Ticket',{filter:'status=='+(i+1)}])];
+   const requests=[['tickets','/Assistance/Ticket',{}],...Array.from({length:6},(_,i)=>['s'+(i+1),'/Assistance/Ticket',{filter:'status.id=='+(i+1)}])];
    if(central)requests.push(...['Computer','NetworkEquipment','Phone','Printer','Monitor','Software'].map(t=>[t,'/Assets/'+t,{}]),['changes','/Assistance/Change',{}],['problems','/Assistance/Problem',{}],['projects','/Project',{}]);
    else requests.push(['myAssets','/Administration/User/Me/UsedItem',{}]);
-   const found=await Promise.allSettled(requests.map(([,route,params])=>glpi(s,route,'GET',null,{limit:1,...params})));
+   const found=await Promise.allSettled(requests.map(async ([key,route,params])=>{
+     const result=await glpi(s,route,'GET',null,{limit:1,...params});
+     if(/^s[1-6]$/.test(key))verifyTicketStatus(result,Number(key.slice(1)));
+     return result;
+   }));
    const totals=Object.fromEntries(requests.map(([k],i)=>[k,found[i].status==='fulfilled'?found[i].value.total:null]));
    return json(res,200,{...totals,new:totals.s1,pending:totals.s4,computers:totals.Computer});
  }
  if(kind==='tickets'){
-   if(!a&&method==='GET'){const params={...listParams(u),sort:'id:DESC'};if(/^[1-6]$/.test(u.searchParams.get('status')||''))params.filter='status=='+u.searchParams.get('status');return json(res,200,await glpi(s,'/Assistance/Ticket','GET',null,params));}
+   if(!a&&method==='GET'){const params={...listParams(u),sort:'id:DESC'};if(/^[1-6]$/.test(u.searchParams.get('status')||''))params.filter='status.id=='+u.searchParams.get('status');const result=await glpi(s,'/Assistance/Ticket','GET',null,params);if(params.filter)verifyTicketStatus(result,Number(u.searchParams.get('status')));return json(res,200,result);}
    if(!a&&method==='POST'){const x=await readJson(req);if(!String(x.name||'').trim()||!String(x.content||'').trim())throw error(400,'Onderwerp en omschrijving zijn vereist.');return json(res,201,await glpi(s,'/Assistance/Ticket','POST',{name:String(x.name).trim().slice(0,255),content:plain(x.content).slice(0,30000),type:x.type===2?2:1,urgency:Math.max(1,Math.min(5,Number(x.urgency)||3))}));}
    const id=requireId(a||'');
    if(!b&&method==='GET')return json(res,200,await glpi(s,'/Assistance/Ticket/'+id));

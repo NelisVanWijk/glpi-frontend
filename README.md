@@ -2,7 +2,7 @@
 
 Een zelfstandige, responsive webinterface voor GLPI 11. De frontend gebruikt uitsluitend de **High-Level REST API v2**. Geen legacy API, geen directe MariaDB-verbinding en geen wijzigingen aan GLPI-core. De backend voert verzoeken uit met het OAuth-token van de aangemelde GLPI-gebruiker.
 
-## Versie 0.2 — Operations Center en selfservice
+## Versie 0.2.1 — Operations Center en selfservice
 
 - **Beheerwerkruimte:** voor GLPI-profielen met de centrale interface. Ticketwachtrij, aparte modules voor problemen, wijzigingen, terugkerende tickets, projecten, contracten, leveranciers, licenties, budgetten, documenten, gebruikers, groepen, entiteiten, profielen en andere resources. Begrensde create/update-acties waar ondersteund; de overige modules zijn raadpleegbaar.
 - **Selfserviceportaal:** voor GLPI-profielen met de helpdeskinterface (en onbekende interfaces). Eigen beschikbare tickets, nieuwe meldingen, publieke reacties, kennisbank en toegewezen middelen. Ticketgoedkeuringen alleen waar GLPI toegang verleent; beheeracties zijn server-side afgeschermd.
@@ -11,6 +11,8 @@ Een zelfstandige, responsive webinterface voor GLPI 11. De frontend gebruikt uit
 - **Tickets:** reacties, interne notities, oplossingen, statuswijzigingen, betrokkenen, taken met tijdregistratie, en goedkeuringsaanvragen/besluiten waar GLPI dat toestaat.
 - **Kennisbank:** raadplegen en (centraal profiel) artikelen aanmaken/bewerken.
 - Responsieve navigatie en licht/donker thema; OAuth Code + PKCE, sessiecookie en CSRF-bescherming blijven behouden.
+
+Statusfilters gebruiken het geneste GLPI-veld `status.id`; lege statussen tellen als nul. De test controleert een verdeling van drie tickets over afzonderlijke statussen.
 
 ### Grenzen
 

@@ -4,7 +4,7 @@ import http from 'node:http';
 const listen = server=>new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve('http://127.0.0.1:'+server.address().port)));
 const close = server=>new Promise(resolve=>server.close(resolve));
 test('OAuth session, read/write API v2, authorization and CSRF',async()=>{
- const seen=[];let profile="central";
+ const seen=[];let profile="central";let ignoreStatusFilter=false;
  const mock=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://localhost');let raw='';for await(const c of req)raw+=c;
   seen.push({path:u.pathname,method:req.method,raw,query:u.search,auth:req.headers.authorization});
@@ -12,7 +12,14 @@ test('OAuth session, read/write API v2, authorization and CSRF',async()=>{
   if(u.pathname==='/api.php/token'){assert.equal(new URLSearchParams(raw).get('grant_type'),'authorization_code');assert.ok(new URLSearchParams(raw).get('code_verifier'));return res.end(JSON.stringify({access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600}));}
   assert.equal(req.headers.authorization,'Bearer mock-access');
   if(u.pathname.endsWith('/session'))return res.end(JSON.stringify({user_id:42,first_name:'Test',active_profile:{id:4,name:'Test profile',interface:profile}}));
-  if(u.pathname.endsWith('/Assistance/Ticket')&&req.method==='GET'){res.setHeader('Content-Range','0-1/52');return res.end(JSON.stringify([{id:1,name:'Test',status:1},{id:2,name:'Second',status:2}]));}
+  if(u.pathname.endsWith('/Assistance/Ticket')&&req.method==='GET'){
+    const all=[{id:1,name:'Test',status:{id:1,name:'New'}},{id:2,name:'Second',status:{id:2,name:'Processing'}},{id:3,name:'Third',status:{id:2,name:'Processing'}}];
+    const f=u.searchParams.get('filter');const match=f?.match(/^status\.id==([1-6])$/);
+    const rows=match&&!ignoreStatusFilter?all.filter(t=>t.status.id===Number(match[1])):all;
+    const start=Number(u.searchParams.get('start')||0),limit=Number(u.searchParams.get('limit')||50);
+    res.setHeader('Content-Range',start+'-'+Math.max(start,start+Math.min(limit,rows.length)-1)+'/'+rows.length);
+    return res.end(JSON.stringify(rows.slice(start,start+limit)));
+  }
   if(u.pathname.endsWith('/Component/Processor'))return res.end(JSON.stringify([{processor:{name:'M1'},nbcores:8}]));
   if(u.pathname.includes('/Component/'))return res.end('[]');
   if(req.method==='POST'){res.statusCode=201;return res.end(JSON.stringify({id:5}));}
@@ -34,7 +41,10 @@ test('OAuth session, read/write API v2, authorization and CSRF',async()=>{
   const sid=callback.headers.getSetCookie().find(x=>x.startsWith('glpi_sid=')).split(';')[0];
   const headers={Cookie:sid};
   const session=await (await fetch(origin+'/api/session',{headers})).json();assert.equal(session.user.user_id,42);assert.ok(session.csrf);assert.equal(JSON.stringify(session).includes('mock-access'),false);
-  const tickets=await (await fetch(origin+'/api/tickets?start=50&status=1',{headers})).json();assert.equal(tickets.total,52);assert.equal(tickets.data.length,2);assert.ok(seen.at(-1).query.includes('start=50'));
+  const tickets=await (await fetch(origin+'/api/tickets?status=2',{headers})).json();assert.equal(tickets.total,2);assert.equal(tickets.data.length,2);assert.ok(new URLSearchParams(seen.at(-1).query).get('filter')==='status.id==2');
+  const dash=await (await fetch(origin+'/api/dashboard',{headers})).json();assert.equal(dash.tickets,3);assert.deepEqual([dash.s1,dash.s2,dash.s3,dash.s4,dash.s5,dash.s6],[1,2,0,0,0,0]);
+  const emptyTickets=await (await fetch(origin+'/api/tickets?status=4',{headers})).json();assert.equal(emptyTickets.total,0);assert.equal(emptyTickets.data.length,0);
+  ignoreStatusFilter=true;assert.equal((await fetch(origin+'/api/tickets?status=2',{headers})).status,502);ignoreStatusFilter=false;
   const hardware=await (await fetch(origin+'/api/assets/Computer/1/hardware',{headers})).json();assert.equal(hardware.Processor.data[0].nbcores,8);
   const body={name:'Test',content:'<script>oops</script>',type:1,urgency:3};
   const denied=await fetch(origin+'/api/tickets',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});assert.equal(denied.status,403);
