@@ -3,6 +3,7 @@ import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import {assets, modules} from './public/catalog.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const env = process.env;
@@ -57,7 +58,12 @@ async function glpi(s,route,method='GET',body=null,params={}){
   if(!r.ok)throw error(r.status>=400&&r.status<500?r.status:502,typeof data?.title==='string'?data.title:'GLPI: HTTP '+r.status);
   return {data,total:Number(r.headers.get('content-range')?.split('/').at(-1))|| (Array.isArray(data)?data.length:null)};
 }
-const assetTypes=['Computer','Monitor','NetworkEquipment','Peripheral','Phone','Printer','Software','Appliance','Unmanaged'];
+const assetTypes=Object.keys(assets);
+const staff=u=>u?.active_profile?.interface==='central';
+async function sessionInfo(s){return (await glpi(s,'/session')).data;}
+const str=(v,max=255)=>String(v??'').trim().slice(0,max);
+function recordBody(x,kind){const out={};if('name' in x){out.name=str(x.name);if(!out.name)throw error(400,'Naam is vereist.');}if('comment' in x)out.comment=plain(str(x.comment,30000));if(kind==='assistance'&&'content' in x)out.content=plain(str(x.content,30000));if(kind==='asset'){for(const k of ['serial','otherserial'])if(k in x)out[k]=str(x[k]);}if(!Object.keys(out).length)throw error(400,'Geen geldige velden.');return out;}
+
 const components=['Processor','Memory','HardDrive','GraphicCard','Battery','PowerSupply','Firmware','NetworkCard'];
 const listParams = u => ({start:Math.max(0,Math.min(1000000,Number(u.searchParams.get('start'))||0)),limit:Math.min(100,Math.max(1,Number(u.searchParams.get('limit'))||50))});
 const requireId = id => {if(!/^\d+$/.test(id))throw error(400,'Ongeldig ID');return id;};
@@ -67,28 +73,55 @@ async function dispatch(req,res,u,s){
  if(method!=='GET'){
    if(req.headers.origin!==config.origin || !same(req.headers['x-csrf-token'],s.csrf))throw error(403,'Ongeldige aanvraagherkomst.');
  }
- if(p==='/api/session'&&method==='GET')return json(res,200,{user:(await glpi(s,'/session')).data,csrf:s.csrf});
+ if(p==='/api/session'&&method==='GET')return json(res,200,{user:await sessionInfo(s),csrf:s.csrf});
  if(p==='/api/logout'&&method==='POST'){sessions.delete(getCookie(req,'glpi_sid'));res.setHeader('Set-Cookie',cookie('glpi_sid','',0));return json(res,200,{ok:true});}
+ const current=await sessionInfo(s), central=staff(current);
+ if(!central && !['tickets','knowledge','dashboard','my-assets'].includes(kind))throw error(403,'Dit onderdeel is alleen beschikbaar in de beheerwerkruimte.');
+ if(kind==='my-assets'&&method==='GET')return json(res,200,await glpi(s,'/Administration/User/Me/UsedItem','GET',null,listParams(u)));
+ if(kind==='records' && a && Object.hasOwn(modules,a) && !c){
+   const [name,base,group,editable]=modules[a];const id=b?requireId(b):'';
+   if(method==='GET')return json(res,200,await glpi(s,base+(id?'/'+id:''),'GET',null,id?{}:listParams(u)));
+   if(editable && ((method==='POST'&&!id)||(method==='PATCH'&&id)))return json(res,method==='POST'?201:200,await glpi(s,base+(id?'/'+id:''),method,recordBody(await readJson(req),group)));
+ }
  if(p==='/api/dashboard'&&method==='GET'){
-   const requests=[['tickets','/Assistance/Ticket',{}],['new','/Assistance/Ticket',{filter:'status==1'}],['pending','/Assistance/Ticket',{filter:'status==4'}],['computers','/Assets/Computer',{}]];
+   const requests=[['tickets','/Assistance/Ticket',{}],...Array.from({length:6},(_,i)=>['s'+(i+1),'/Assistance/Ticket',{filter:'status=='+(i+1)}])];
+   if(central)requests.push(...['Computer','NetworkEquipment','Phone','Printer','Monitor','Software'].map(t=>[t,'/Assets/'+t,{}]),['changes','/Assistance/Change',{}],['problems','/Assistance/Problem',{}],['projects','/Project',{}]);
+   else requests.push(['myAssets','/Administration/User/Me/UsedItem',{}]);
    const found=await Promise.allSettled(requests.map(([,route,params])=>glpi(s,route,'GET',null,{limit:1,...params})));
-   return json(res,200,Object.fromEntries(requests.map(([k],i)=>[k,found[i].status==='fulfilled'?found[i].value.total:null])));
+   const totals=Object.fromEntries(requests.map(([k],i)=>[k,found[i].status==='fulfilled'?found[i].value.total:null]));
+   return json(res,200,{...totals,new:totals.s1,pending:totals.s4,computers:totals.Computer});
  }
  if(kind==='tickets'){
-   if(!a&&method==='GET'){const params=listParams(u);if(/^[1-6]$/.test(u.searchParams.get('status')||''))params.filter='status=='+u.searchParams.get('status');return json(res,200,await glpi(s,'/Assistance/Ticket','GET',null,params));}
+   if(!a&&method==='GET'){const params={...listParams(u),sort:'id:DESC'};if(/^[1-6]$/.test(u.searchParams.get('status')||''))params.filter='status=='+u.searchParams.get('status');return json(res,200,await glpi(s,'/Assistance/Ticket','GET',null,params));}
    if(!a&&method==='POST'){const x=await readJson(req);if(!String(x.name||'').trim()||!String(x.content||'').trim())throw error(400,'Onderwerp en omschrijving zijn vereist.');return json(res,201,await glpi(s,'/Assistance/Ticket','POST',{name:String(x.name).trim().slice(0,255),content:plain(x.content).slice(0,30000),type:x.type===2?2:1,urgency:Math.max(1,Math.min(5,Number(x.urgency)||3))}));}
    const id=requireId(a||'');
    if(!b&&method==='GET')return json(res,200,await glpi(s,'/Assistance/Ticket/'+id));
-   if(!b&&method==='PATCH'){const x=await readJson(req);if(![1,2,3,4].includes(x.status))throw error(400,'Ongeldige status. Gebruik een oplossing om een ticket af te handelen.');return json(res,200,await glpi(s,'/Assistance/Ticket/'+id,'PATCH',{status:x.status}));}
+   if(!b&&method==='PATCH'){if(!central)throw error(403,'Alleen beheerders kunnen de status aanpassen.');const x=await readJson(req);if(![1,2,3,4].includes(x.status))throw error(400,'Ongeldige status. Gebruik een oplossing om een ticket af te handelen.');return json(res,200,await glpi(s,'/Assistance/Ticket/'+id,'PATCH',{status:x.status}));}
+   if((central&&['team','tasks','validations'].includes(b))||b==='validations'){
+     const sub={team:'TeamMember',tasks:'Timeline/Task',validations:'Timeline/Validation'}[b],base='/Assistance/Ticket/'+id+'/'+sub;
+     if(method==='GET'&&!c)return json(res,200,await glpi(s,base,'GET',null,{limit:100}));
+     if(method==='POST'&&!c&&central){const x=await readJson(req);let data;
+       if(b==='team'){if(!['User','Group','Supplier'].includes(x.type)||!['requester','assigned','observer'].includes(x.role))throw error(400,'Ongeldig teamlid.');data={type:x.type,id:Number(requireId(String(x.id))),role:x.role};}
+       if(b==='tasks'){if(!str(x.content))throw error(400,'Omschrijving vereist.');data={content:plain(str(x.content,30000)),duration:Math.max(0,Math.min(86400,Number(x.duration)||0)),state:1,is_private:x.private===true};}
+       if(b==='validations'){data={requested_approver_type:'User',requested_approver_id:Number(requireId(String(x.id))),submission_comment:plain(str(x.content,30000))};}
+       return json(res,201,await glpi(s,base,'POST',data));
+     }
+     if(method==='PATCH'&&c&&b==='validations'){const x=await readJson(req);if(![3,4].includes(x.status))throw error(400,'Ongeldige beslissing.');return json(res,200,await glpi(s,base+'/'+requireId(c),'PATCH',{status:x.status,approval_comment:plain(str(x.content,30000))}));}
+     if(method==='PATCH'&&c&&b==='tasks'){const x=await readJson(req);if(![1,2].includes(x.state))throw error(400,'Ongeldige taakstatus.');return json(res,200,await glpi(s,base+'/'+requireId(c),'PATCH',{state:x.state}));}
+   }
    if(b==='timeline'&&!c&&method==='GET')return json(res,200,await glpi(s,'/Assistance/Ticket/'+id+'/Timeline'));
-   if(['followup','solution'].includes(b)&&!c&&method==='POST'){const x=await readJson(req);if(!String(x.content||'').trim())throw error(400,'Vul een bericht in.');const data={content:plain(x.content).slice(0,30000)};if(b==='followup')data.is_private=x.private===true;return json(res,201,await glpi(s,'/Assistance/Ticket/'+id+'/Timeline/'+(b==='followup'?'Followup':'Solution'),'POST',data));}
+   if(['followup','solution'].includes(b)&&!c&&method==='POST'){const x=await readJson(req);if(!String(x.content||'').trim())throw error(400,'Vul een bericht in.');const data={content:plain(x.content).slice(0,30000)};if(b==='solution'&&!central)throw error(403,'Alleen beheerders kunnen oplossingen toevoegen.');if(b==='followup')data.is_private=central&&x.private===true;return json(res,201,await glpi(s,'/Assistance/Ticket/'+id+'/Timeline/'+(b==='followup'?'Followup':'Solution'),'POST',data));}
  }
- if(kind==='assets'&&method==='GET'){
-   if(!a)return json(res,200,{standard:assetTypes,custom:(await glpi(s,'/Assets/Custom').catch(()=>({data:[]}))).data});
+ if(kind==='assets'){
+   if(!a&&method==='GET')return json(res,200,{standard:assetTypes,custom:(await glpi(s,'/Assets/Custom').catch(()=>({data:[]}))).data});
    const custom=a==='custom';const type=requireType(custom?b:a);if(!custom&&!assetTypes.includes(type))throw error(404,'Onbekend assettype');
    const id=custom?c:b;const base='/Assets/'+(custom?'Custom/':'')+type;
-   if(!id)return json(res,200,await glpi(s,base,'GET',null,listParams(u)));
-   requireId(id);
+   if(!id&&method==='POST')return json(res,201,await glpi(s,base,'POST',recordBody(await readJson(req),'asset')));
+   if(!id&&method==='GET')return json(res,200,await glpi(s,base,'GET',null,listParams(u)));
+   requireId(id||'');
+   if(method==='PATCH'&&parts.length===(custom?4:3))return json(res,200,await glpi(s,base+'/'+id,'PATCH',recordBody(await readJson(req),'asset')));
+   if(method!=='GET')throw error(405,'Actie niet beschikbaar.');
+   if(!custom&&['os','antivirus','vm','connections','financial'].includes(c)){const sub={os:'OSInstallation',antivirus:'Antivirus',vm:'VirtualMachine',connections:'PeripheralConnection',financial:'Infocom'}[c];return json(res,200,await glpi(s,base+'/'+id+'/'+sub,'GET',null,{}));}
    if(!custom&&c==='hardware'&&type==='Computer'){
      const rows=await Promise.allSettled(components.map(t=>glpi(s,base+'/'+id+'/Component/'+t,'GET',null,{limit:100})));
      return json(res,200,Object.fromEntries(components.map((t,i)=>[t,rows[i].status==='fulfilled'?{data:rows[i].value.data}:{error:rows[i].reason.message}])));
@@ -96,7 +129,12 @@ async function dispatch(req,res,u,s){
    if(!custom&&c==='software'&&type==='Computer')return json(res,200,await glpi(s,base+'/'+id+'/SoftwareInstallation','GET',null,listParams(u)));
    return json(res,200,await glpi(s,base+'/'+id));
  }
- if(kind==='knowledge'&&method==='GET')return json(res,200,await glpi(s,'/Knowledgebase/Article'+(a?'/'+requireId(a):''),'GET',null,a?{}:listParams(u)));
+ if(kind==='knowledge'&&!b){
+    const base='/Knowledgebase/Article'+(a?'/'+requireId(a):'');
+    if(method==='GET')return json(res,200,await glpi(s,base,'GET',null,a?{}:listParams(u)));
+    if(central&&((method==='POST'&&!a)||(method==='PATCH'&&a)))return json(res,method==='POST'?201:200,await glpi(s,base,method,recordBody(await readJson(req),'assistance')));
+ }
+
  throw error(404,'Onbekende route');
 }
 export function createServer(){return http.createServer(async(req,res)=>{
@@ -122,7 +160,7 @@ export function createServer(){return http.createServer(async(req,res)=>{
   }
   if(u.pathname.startsWith('/api/'))return await dispatch(req,res,u,sessionFor(req));
   if(req.method!=='GET'&&req.method!=='HEAD')throw error(405,'Methode niet toegestaan.');
-  const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css'};
+  const files={'/':'index.html','/app.js':'app.js','/style.css':'style.css','/catalog.js':'catalog.js'};
   const file=files[u.pathname];if(!file)throw error(404,'Niet gevonden');
   const body=await readFile(path.join(root,'public',file));res.writeHead(200,{'Content-Type':file.endsWith('.js')?'text/javascript; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'text/html; charset=utf-8','Cache-Control':'no-cache'});res.end(req.method==='HEAD'?undefined:body);
  }catch(e){const status=e.status||502; if(!e.status)console.error('Request failed:',e.name);json(res,status,{error:e.status?e.message:'Verbinding met GLPI mislukt. Controleer de configuratie.'});}

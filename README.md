@@ -2,18 +2,21 @@
 
 Een zelfstandige, responsive webinterface voor GLPI 11. De frontend gebruikt uitsluitend de **High-Level REST API v2**. Geen legacy API, geen directe MariaDB-verbinding en geen wijzigingen aan GLPI-core. De backend voert verzoeken uit met het OAuth-token van de aangemelde GLPI-gebruiker.
 
-## Versie 0.1
+## Versie 0.2 — Operations Center en selfservice
 
-- Dashboard met live ticket- en computertellingen (afhankelijk van profielrechten).
-- Ticketlijst met server-side paginering en statusfilter; zoeken binnen de afgebeelde pagina.
-- Ticketdetail met tijdlijn, reacties, interne notities, oplossingen en statusupdates.
-- Nieuwe incidenten en aanvragen.
-- Assetlijst, custom assettypen en details; hardwarekaarten voor processor, RAM, SSD, GPU, batterij, voeding, firmware en netwerkkaarten; geïnstalleerde software.
-- Kennisbank: artikelen raadplegen.
-- Aanmelding via OAuth Authorization Code + PKCE, server-side tokenopslag, CSRF-bescherming en sessiecookie.
-- Dockerfile zonder externe npm-dependencies.
+- **Beheerwerkruimte:** voor GLPI-profielen met de centrale interface. Ticketwachtrij, aparte modules voor problemen, wijzigingen, terugkerende tickets, projecten, contracten, leveranciers, licenties, budgetten, documenten, gebruikers, groepen, entiteiten, profielen en andere resources. Begrensde create/update-acties waar ondersteund; de overige modules zijn raadpleegbaar.
+- **Selfserviceportaal:** voor GLPI-profielen met de helpdeskinterface (en onbekende interfaces). Eigen beschikbare tickets, nieuwe meldingen, publieke reacties, kennisbank en toegewezen middelen. Ticketgoedkeuringen alleen waar GLPI toegang verleent; beheeracties zijn server-side afgeschermd.
+- **Dashboard:** live KPI's, status- en assetgrafieken, recente tickets, werkvoorraad en snelkoppelingen. Widgets individueel aan/uit, volgorde en breedte aanpassen. Indeling en thema worden lokaal per GLPI-gebruikers-ID en profiel opgeslagen; geen wachtwoorden/tokens in browseropslag.
+- **Assetbeheer:** categorieën werkplekken, infrastructuur en software/voorraad, plus dynamische custom assettypen. Detailkaarten, hardware, software, OS, antivirus, virtuele machines, verbindingen, financieel tabblad. Basisgegevens toevoegen/bewerken.
+- **Tickets:** reacties, interne notities, oplossingen, statuswijzigingen, betrokkenen, taken met tijdregistratie, en goedkeuringsaanvragen/besluiten waar GLPI dat toestaat.
+- **Kennisbank:** raadplegen en (centraal profiel) artikelen aanmaken/bewerken.
+- Responsieve navigatie en licht/donker thema; OAuth Code + PKCE, sessiecookie en CSRF-bescherming blijven behouden.
 
-**Pilot:** routes zijn gebaseerd op GLPI 11.0.14 (API 2.3). De integratietests gebruiken een gesimuleerde API; controleer de daadwerkelijke GLPI-versie en profielrechten in een testomgeving. Geen automatische SSO-configuratie, Graph-reserveringen, bijlagen, taak-/goedkeuringsbeheer of volledige GLPI-configuratie in deze versie. Assets zijn alleen-lezen. Een frontend mag geen vervanging zijn voor GLPI-rechten.
+### Grenzen
+
+Dit is een pilot op GLPI High-Level API v2.3 (broncode 11.0.14). De actieve GLPI-interface bepaalt de werkruimte, niet een lokaal e-mailadres of vrij instelbare rol. GLPI blijft voor alle acties de rechten en entiteit bepalen; centrale profielen kunnen per module beperkte rechten hebben. Een GLPI-weigering wordt getoond in de UI. Profiel/entiteit wisselen doet men voorlopig in GLPI zelf; de frontend biedt geen lokale privilege-escalatie.
+
+De code is geen volledige vervanging van alle beheer- en configuratieschermen van GLPI. Basisformulieren zijn bewust beperkt; geen bulkacties, verwijderfuncties, bijlagen/upload, alle custom velden, volledige planning, volledige profielconfiguratie, remote monitoring/RMM of Graph-reserveringen. De grafieken zijn momentopnamen van GLPI-data, geen historische monitoringmetingen. Sommige endpoints kunnen per installatie of profiel niet beschikbaar zijn. Test met echte centrale én selfserviceaccounts voordat productiegegevens toegankelijk worden gemaakt. Het bestaande OAuth-client-ID, secret en Compose-configuratie blijven hetzelfde.
 
 ## 1. OAuth-client in GLPI
 
@@ -55,10 +58,10 @@ De meegeleverde `compose.yaml` gaat uit van een bestaand extern Docker-netwerk `
 Kopieer alleen de service `glpi-frontend` uit de meegeleverde compose en laat hem hetzelfde netwerk gebruiken als GLPI. Gebruik bij `build:` het absolute pad naar de gekloonde repository, of bouw een image:
 
 ```bash
-docker build -t glpi-frontend:0.1.0 .
+docker build -t glpi-frontend:0.2.0 .
 ```
 
-Vervang vervolgens `build: .` door `image: glpi-frontend:0.1.0`. Voeg de variabelen toe aan de stack-omgeving; hergebruik de netwerkdefinitie van de bestaande stack. Poort 8096 is vrij te wijzigen zolang APP_URL en de OAuth redirect URI overeenkomen. Geen GLPI-volumes aan de frontend koppelen.
+Vervang vervolgens `build: .` door `image: glpi-frontend:0.2.0`. Voeg de variabelen toe aan de stack-omgeving; hergebruik de netwerkdefinitie van de bestaande stack. Poort 8096 is vrij te wijzigen zolang APP_URL en de OAuth redirect URI overeenkomen. Geen GLPI-volumes aan de frontend koppelen.
 
 ## Beveiliging en beperkingen
 
@@ -74,13 +77,13 @@ npm test
 npm start
 ```
 
-De test bootst tokenuitgifte, sessies, ticketlijst, hardware, ticketcreatie en CSRF-wering na. Dit is geen test tegen een live GLPI-installatie. De API wordt uitsluitend via v2 aangeroepen.
+De integratietest bootst tokenuitgifte, sessies, ticketlijst, hardware, ticketcreatie, taakcreatie, assetcreatie, moduletoegang, centrale/helpdeskrolscheiding en CSRF-wering na. Dit is geen test tegen een live GLPI-installatie. De API wordt uitsluitend via v2 aangeroepen.
 
 ## Roadmap
 
 - M365 Equipment Mailboxes via Graph (beschikbaarheid, aanvragen, goedkeuring, annuleren). Microsoft Graph vereist een afzonderlijk appregistratie-/rechtenontwerp.
-- Ticketfilter op server / toewijzing / taken / goedkeuringen / bijlagen.
-- Extra assetrelaties, softwarepaginering en dashboardgrafieken.
+- Uitgebreide ticketfilters, zoekbare betrokkenen, bijlagen en volledige planning.
+- Extra assetrelaties en velden, softwarepaginering, historische dashboardmetingen en server-side synchronisatie van widgetindelingen.
 - Productiehardening, end-to-end tests tegen GLPI en CI/CD.
 
 ## Bronnen

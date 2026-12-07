@@ -4,14 +4,14 @@ import http from 'node:http';
 const listen = server=>new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve('http://127.0.0.1:'+server.address().port)));
 const close = server=>new Promise(resolve=>server.close(resolve));
 test('OAuth session, read/write API v2, authorization and CSRF',async()=>{
- const seen=[];
+ const seen=[];let profile="central";
  const mock=http.createServer(async(req,res)=>{
   const u=new URL(req.url,'http://localhost');let raw='';for await(const c of req)raw+=c;
   seen.push({path:u.pathname,method:req.method,raw,query:u.search,auth:req.headers.authorization});
   res.setHeader('Content-Type','application/json');
   if(u.pathname==='/api.php/token'){assert.equal(new URLSearchParams(raw).get('grant_type'),'authorization_code');assert.ok(new URLSearchParams(raw).get('code_verifier'));return res.end(JSON.stringify({access_token:'mock-access',refresh_token:'mock-refresh',expires_in:3600}));}
   assert.equal(req.headers.authorization,'Bearer mock-access');
-  if(u.pathname.endsWith('/session'))return res.end(JSON.stringify({user_id:42,first_name:'Test'}));
+  if(u.pathname.endsWith('/session'))return res.end(JSON.stringify({user_id:42,first_name:'Test',active_profile:{id:4,name:'Test profile',interface:profile}}));
   if(u.pathname.endsWith('/Assistance/Ticket')&&req.method==='GET'){res.setHeader('Content-Range','0-1/52');return res.end(JSON.stringify([{id:1,name:'Test',status:1},{id:2,name:'Second',status:2}]));}
   if(u.pathname.endsWith('/Component/Processor'))return res.end(JSON.stringify([{processor:{name:'M1'},nbcores:8}]));
   if(u.pathname.includes('/Component/'))return res.end('[]');
@@ -40,6 +40,15 @@ test('OAuth session, read/write API v2, authorization and CSRF',async()=>{
   const denied=await fetch(origin+'/api/tickets',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(body)});assert.equal(denied.status,403);
   const writeHeaders={...headers,'Content-Type':'application/json',Origin:'http://localhost:8096','X-CSRF-Token':session.csrf};
   const created=await fetch(origin+'/api/tickets',{method:'POST',headers:writeHeaders,body:JSON.stringify(body)});assert.equal(created.status,201);assert.match(seen.at(-1).raw,/&lt;script&gt;/);
+  assert.equal((await fetch(origin+'/api/records/contracts',{headers})).status,200);
+  const task=await fetch(origin+'/api/tickets/1/tasks',{method:'POST',headers:writeHeaders,body:JSON.stringify({content:'test task',duration:120})});assert.equal(task.status,201);assert.equal(JSON.parse(seen.at(-1).raw).duration,120);
+  const createAsset=await fetch(origin+'/api/assets/Computer',{method:'POST',headers:writeHeaders,body:JSON.stringify({name:'PC',serial:'x'})});assert.equal(createAsset.status,201);
+  profile='helpdesk';
+  assert.equal((await fetch(origin+'/api/assets/Computer',{headers})).status,403);
+  assert.equal((await fetch(origin+'/api/records/users',{headers})).status,403);
+  assert.equal((await fetch(origin+'/api/tickets/1/tasks',{method:'POST',headers:writeHeaders,body:JSON.stringify({content:'denied'})})).status,404);
+  assert.equal((await fetch(origin+'/api/my-assets',{headers})).status,200);
+  const reply=await fetch(origin+'/api/tickets/1/followup',{method:'POST',headers:writeHeaders,body:JSON.stringify({content:'public',private:true})});assert.equal(reply.status,201);assert.equal(JSON.parse(seen.at(-1).raw).is_private,false);
   assert.equal(seen.some(x=>x.path.includes('apirest.php')),false);
   const logout=await fetch(origin+'/api/logout',{method:'POST',headers:writeHeaders,body:'{}'});assert.equal(logout.status,200);
   assert.equal((await fetch(origin+'/api/session',{headers})).status,401);
